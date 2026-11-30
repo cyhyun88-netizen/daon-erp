@@ -87,7 +87,8 @@
   }
   function colSnap(col) {
     const docs = [];
-    for (const [p, d] of cache) if (parentOf(p) === col) docs.push({ id: lastOf(p), ref: docRef(p), exists: true, data: () => clone(d) });
+    const pre = col + '/';
+    for (const [p, d] of cache) if (p.startsWith(pre) && p.indexOf('/', pre.length) < 0) docs.push({ id: lastOf(p), ref: docRef(p), exists: true, data: () => clone(d) });
     docs.sort((a, b) => (a.id < b.id ? -1 : 1));
     return { docs, size: docs.length, empty: !docs.length, forEach: f => docs.forEach(f), metadata: { fromCache: false, hasPendingWrites: false } };
   }
@@ -107,11 +108,45 @@
       from += 1000;
     }
   }
+  /* 처음 읽기를 묶는다: 같은 순간에 부른 모음(계정마다 shared · appr · photos …)이나 문서(config/…)를
+     종류(경로 첫 구간)별로 한 번에 읽는다. 종류를 나누어, 느린 것(결재)이 다른 것을 늦추지 않게 한다.
+     묶음이 실패하면 하나씩 다시 읽는다 (하나 때문에 나머지까지 실패하지 않게) */
+  const BATCH = 40;   // 주소 길이 제한 때문에 한 번에 40개까지
+  function batcher(field) {
+    const read = keys => fetchAll(() => {
+      const q = sb.from('docs').select('path, data');
+      return (keys.length === 1 ? q.eq(field, keys[0]) : q.in(field, keys)).order('path');
+    });
+    const queue = new Map();   // 종류 → [{ key, ok, no }]
+    let timer = null;
+    async function run(list) {
+      try {
+        const rows = await read(list.map(x => x.key)), by = new Map(list.map(x => [x.key, []]));
+        rows.forEach(r => by.get(field === 'col' ? parentOf(r.path) : r.path)?.push(r));
+        list.forEach(x => x.ok(by.get(x.key)));
+      } catch (e) {
+        if (list.length === 1) { list[0].no(e); return; }
+        list.forEach(x => read([x.key]).then(x.ok, x.no));
+      }
+    }
+    function flush() {
+      timer = null;
+      const groups = [...queue.values()]; queue.clear();
+      for (const g of groups) for (let i = 0; i < g.length; i += BATCH) run(g.slice(i, i + BATCH));
+    }
+    return key => new Promise((ok, no) => {
+      const kind = key.split('/')[0];
+      if (!queue.has(kind)) queue.set(kind, []);
+      queue.get(kind).push({ key, ok, no });
+      if (!timer) timer = setTimeout(flush, 0);
+    });
+  }
+  const readCol = batcher('col'), readDoc = batcher('path');
   function loadCol(col) {
     if (!loadedCols.has(col)) {
       loadedCols.set(col, (async () => {
         await ready;
-        const rows = await fetchAll(() => sb.from('docs').select('path, data').eq('col', col).order('path'));
+        const rows = await readCol(col);
         rows.forEach(r => cache.set(r.path, r.data));
       })().catch(e => { loadedCols.delete(col); throw e; }));
     }
@@ -122,9 +157,8 @@
     if (!loadedDocs.has(path)) {
       loadedDocs.set(path, (async () => {
         await ready;
-        const { data, error } = await sb.from('docs').select('path, data').eq('path', path).maybeSingle();
-        if (error) throw dbErr(error);
-        if (data) cache.set(path, data.data); else cache.delete(path);
+        const [row] = await readDoc(path);
+        if (row) cache.set(path, row.data); else cache.delete(path);
       })().catch(e => { loadedDocs.delete(path); throw e; }));
     }
     return loadedDocs.get(path);
@@ -288,7 +322,7 @@
       const t0 = Date.now();
       while (Date.now() - t0 < timeout) {
         if (typeof auth !== 'undefined' && auth.db && auth.waiting <= 0) return true;
-        await new Promise(r => setTimeout(r, 100));
+        await new Promise(r => setTimeout(r, 20));
       }
       return false;
     },

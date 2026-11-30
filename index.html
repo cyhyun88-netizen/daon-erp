@@ -8816,7 +8816,7 @@ function adminHome(host) {
     ${card('cons', '공사현장', `표시 <b>${PROJECTS.length}</b>곳${projCfg.hidden.length ? ` · 숨김 ${projCfg.hidden.length}곳` : ''}${projCfg.list.length ? ` · 추가 ${projCfg.list.length}곳` : ''}${Object.keys(projCfg.done).length ? ` · 준공 ${Object.keys(projCfg.done).length}곳` : ''}`)}
     ${card('sites', '현장 담당자', PROJECTS.map(([n, no]) => `${esc(no)}: ${siteStore.mgrKeys(no).length}명`).join('<br>'))}
     ${card('acct', '계정 연결', `직원 계정 ${Object.keys(siteStore.requests).filter(id => id !== siteStore.me).length}개 · 연결됨 ${Object.entries(siteStore.requests).filter(([id, r]) => id !== siteStore.me && r.emp).length}개`)}
-    ${card('pw', '로그인 비밀번호', `비밀번호를 정한 직원 ${STAFF.filter(s => auth.recOf(s.empNo)).length}명 / ${STAFF.length}명`)}
+    ${card('pw', '로그인 비밀번호', SUPA ? '잊은 직원의 비밀번호를 사번으로 초기화' : `비밀번호를 정한 직원 ${STAFF.filter(s => auth.recOf(s.empNo)).length}명 / ${STAFF.length}명`)}
     ${card('font', '화면 글씨체', esc((FONT_CHOICES.find(c => c.id === fontSaved) || FONT_CHOICES[0]).name))}
   </div>`;
 }
@@ -9435,7 +9435,8 @@ const auth = {
   giveUp() { if (!this.ready()) { this.forced = true; this.paint(); } },
   sync() {
     if (!this.db) return;
-    for (const id of new Set([this.me, ...Object.keys(siteStore.requests)])) if (id && !this.subs[id] && /^[\w\-.~:@+]+$/.test(id)) {
+    // Supabase: 비밀번호는 Supabase가 확인하므로 예전 비밀번호 기록(pw/…)은 읽지 않는다 (계정 수만큼 요청해 로그인이 느려졌다)
+    if (!SUPA) for (const id of new Set([this.me, ...Object.keys(siteStore.requests)])) if (id && !this.subs[id] && /^[\w\-.~:@+]+$/.test(id)) {
       let first = true; this.waiting++;
       this.subs[id] = this.db.collection(`pw/${id}/emp`).onSnapshot(snap => {
         Object.keys(this.rows).filter(k => k.startsWith(id + '/')).forEach(k => delete this.rows[k]);
@@ -11759,10 +11760,11 @@ const apprShared = {
   sync() {
     if (!this.db) return;
     for (const id of new Set([this.me, ...Object.keys(siteStore.requests)])) if (!this.subs[id] && /^[\w\-.~:@+]+$/.test(id)) {
-      const sub = box => this.db.collection(`appr/${id}/${box}`).onSnapshot(snap => {
+      const sub = box => { let first = true; return this.db.collection(`appr/${id}/${box}`).onSnapshot(snap => {
         this[box][id] = Object.fromEntries(snap.docs.map(d => [d.id, d.data()]));
-        this.merge();
-      }, () => {});
+        // 처음 읽을 때는 계정마다 다시 합치지 않고 모아서 한 번 (로그인 직후 화면이 멈추지 않게). 그 뒤 바뀐 것은 바로 반영
+        if (first) { first = false; clearTimeout(this.timer); this.timer = setTimeout(() => this.merge(), 30); } else this.merge();
+      }, () => {}); };
       this.subs[id] = [sub('docs'), sub('acts')];
     }
   },
