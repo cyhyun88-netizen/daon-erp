@@ -10076,28 +10076,42 @@ const certStore = {
   },
   loadLocal() { if (this.db()) return; let a = []; try { a = JSON.parse(localStorage.getItem(CERT_LKEY)) || []; } catch (e) {} this.rows.local = a.map(r => ({ ...r, acct: null })); this.merge(); },
   saveLocal() { try { localStorage.setItem(CERT_LKEY, JSON.stringify((this.rows.local || []).map(({ acct, ...r }) => r))); } catch (e) { throw new Error('quota'); } },
-  merge() { this.list = Object.values(this.rows).flat().filter(r => r && r.seq).sort((a, b) => b.year - a.year || b.seq - a.seq); certChanged(); },
+  /* 다른 직원이 발급한 증명서를 고치면 고친 직원의 영역에 같은 cid로 수정본을 남긴다 (남의 영역에는 쓸 수 없다).
+     cid마다 가장 나중에 저장한 것만 보이고, 그것이 삭제 표시(deleted)면 목록에서 빠진다. owner: 처음 발급한 계정 */
+  merge() {
+    const by = new Map();
+    for (const r of Object.values(this.rows).flat()) if (r && r.cid) { const o = by.get(r.cid); if (!o || (r.at || '') > (o.at || '')) by.set(r.cid, r); }
+    this.list = [...by.values()].filter(r => r.seq && !r.deleted).sort((a, b) => b.year - a.year || b.seq - a.seq); certChanged();
+  },
   nextSeq(year) { return Math.max(0, ...this.list.filter(r => r.year === year).map(r => r.seq)) + 1; },
   last(emp, name) { return this.list.filter(r => emp ? r.emp === emp : r.name === name).sort((a, b) => (b.at || '').localeCompare(a.at || ''))[0]; },
   /* 화면 목록은 바로 바꾸고 저장은 뒤에서 (인쇄 창을 클릭에 바로 이어 열기 위해) */
   put(r) {
     const db = this.db();
-    r.cid = r.cid || `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`; r.at = new Date().toISOString();
-    const k = db ? (r.acct = r.acct || siteStore.me) : 'local'; if (!db) r.acct = null;
+    r.cid = r.cid || `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`; const prev = this.list.find(x => x.cid === r.cid);
+    r.at = new Date(Math.max(Date.now(), prev ? (Date.parse(prev.at) || 0) + 1 : 0)).toISOString();   // PC 시계가 늦어도 앞 수정본보다 나중이 되게
+    if (db && r.acct && r.acct !== siteStore.me) r.owner = r.owner || r.acct;
+    const k = db ? (r.acct = siteStore.me) : 'local'; if (!db) r.acct = null;
     const l = (this.rows[k] ||= []), i = l.findIndex(x => x.cid === r.cid); if (i >= 0) l[i] = r; else l.push(r);
     this.merge();
     if (!db) return Promise.resolve().then(() => this.saveLocal());
     const { acct, cid, ...data } = r; return db.doc(`certs/${acct}/items/${cid}`).set(data);
   },
   remove(r) {
-    const db = this.db(), k = db ? r.acct : 'local';
-    this.rows[k] = (this.rows[k] || []).filter(x => x.cid !== r.cid); this.merge();
-    return db ? db.doc(`certs/${r.acct}/items/${r.cid}`).delete() : Promise.resolve().then(() => this.saveLocal());
+    const db = this.db(), me = siteStore.me, accts = Object.keys(this.rows).filter(a => this.rows[a].some(x => x.cid === r.cid));
+    if (db && !siteStore.admin && accts.some(a => a !== me)) {   // 다른 직원 영역에 원본 · 수정본이 남아 있으면 지우는 대신 삭제 표시를 남긴다 (옛 내용이 다시 나오지 않게)
+      const mark = { deleted: true, at: new Date(Math.max(Date.now(), (Date.parse(r.at) || 0) + 1)).toISOString() };
+      this.rows[me] = [...(this.rows[me] || []).filter(x => x.cid !== r.cid), { ...mark, cid: r.cid, acct: me }]; this.merge();
+      return db.doc(`certs/${me}/items/${r.cid}`).set(mark);
+    }
+    accts.forEach(a => { this.rows[a] = this.rows[a].filter(x => x.cid !== r.cid); }); this.merge();
+    return db ? Promise.all(accts.map(a => db.doc(`certs/${a}/items/${r.cid}`).delete())) : Promise.resolve().then(() => this.saveLocal());
   },
 };
 const certViews = new Set();
 const certChanged = () => certViews.forEach(f => { if (!f()) certViews.delete(f); });
-const canEditCert = r => isSuper() || !r.acct || r.acct === siteStore.me;
+const canEditCert = () => canCert();   // 내용 수정: 증명서 발급 부서 직원 누구나 · 관리자
+const canDelCert = r => isSuper() || !r.acct || (r.owner || r.acct) === siteStore.me;   // 발급 기록 삭제: 처음 발급한 직원 · 관리자
 const certDot = d => { const [y, m, dd] = (d || '').split('-'); return y ? `${y}. ${m}. ${dd}` : ''; };
 /* 근속기간: 입사일부터 발급일까지 만 n년 n개월 (1개월이 안 되면 '1개월 미만') */
 const certSpan = (from, to) => {
@@ -10128,9 +10142,9 @@ function certPaper(v) {
       <div class="cp-sec">경 력 사 항</div>
       <table class="cp-tbl"><thead><tr><th style="width:29%">소 &nbsp; &nbsp; 속</th><th style="width:14%">직 &nbsp; 위</th><th style="width:36%">근 무 기 간</th><th>담 당 업 무</th></tr></thead>
         <tbody>${rows.map(r => `<tr>${r.map(c => `<td>${esc(c || '')}</td>`).join('')}</tr>`).join('')}</tbody></table>
-      <div class="cp-chk"><span>확인자</span><span></span></div>
+      <div class="cp-chk"><span>확인자</span><span>${esc(v.chk || '')}</span></div>
       <div class="cp-fill"></div>
-      <div class="cp-say">상기자의 당사 ( <b>${K}</b> ) 사실을 증명함.</div>
+      <div class="cp-say">${v.say ? esc(v.say) : `상기자의 당사 ( <b>${K}</b> ) 사실을 증명함.`}</div>
       <div class="cp-date">${esc(iy)}년 ${esc(im)}월 &nbsp;${esc(id)}일</div>
       <div class="cp-ceo"><span>(주)다온종합건설 &nbsp;대표이사 &nbsp;${esc(CERT_CEO)}<img class="seal-img cp-seal" src="${SEAL_IMG}" alt="㈜다온종합건설 직인"></span></div>
     </div>`;
@@ -10147,7 +10161,7 @@ function openCertIssue(pre = {}) {
     const p0 = r0 ? null : wkWho(pre.name || '');
     const v = r0 ? { ...r0, kind: kind0, rows: (r0.rows || []).map(x => [...x]) }
       : { kind: kind0, name: pre.name || '', emp: p0?.empNo || '', rrn: '', ssn: pre.req?.ssn === '표시' ? '표시' : '미표시', addr: '', joined: personAll(pre.name || '')?.join || '', left: personAll(pre.name || '')?.out || '', use: pre.req ? [pre.req.use, pre.req.to].filter(Boolean).join(' · ') : '', date: pre.req?.print && pre.req.print >= ymd(today) ? pre.req.print : ymd(today), rows: [['', '', '', ''], ['', '', '', '']], req: pre.req?.id ?? null };
-    let saved = r0 || null, dirty = !r0, periodAuto = !r0;
+    let saved = r0 || null, dirty = !r0, periodAuto = !r0, failed = false;
     if (r0) pane.certCid = r0.cid;
     pane.innerHTML = `<div class="screen-head"><h2 data-ch></h2><span class="sh-right"><span class="crumb" data-cst></span>
         <button class="btn" type="button" data-csave>발급 저장</button><button class="btn" type="button" data-cprint>${icon('print')} 인쇄</button><button class="btn primary" type="button" data-cpdf>PDF 저장</button></span></div>
@@ -10169,8 +10183,10 @@ function openCertIssue(pre = {}) {
             <div class="ci-rh"><span>소속</span><span>직위</span><span>근무기간</span><span>담당업무</span></div>
             ${[0, 1].map(i => `<div class="ci-r">${['소속', '직위', '근무기간', '담당업무'].map((l, j) => `<input class="field" data-cr="${i}-${j}" value="${esc(v.rows[i]?.[j] || '')}" aria-label="${i + 1}번째 줄 ${l}">`).join('')}</div>`).join('')}
           </div></div>
+          ${frow('확인자', `<input class="field" name="chk" maxlength="10" value="${esc(v.chk || '')}" placeholder="비우면 빈칸" aria-label="확인자">`)}
+          ${frow('증명 문구', `<input class="field wk-wide" name="say" maxlength="40" value="${esc(v.say || '')}" placeholder="비우면 기본 문구 (상기자의 당사 ( 재직 · 퇴직 ) 사실을 증명함.)" aria-label="증명 문구">`)}
           <p class="wk-err" hidden></p>
-          <p class="se-note">발급 저장을 누르면 번호가 붙고 발급대장에 남습니다(재직 · 퇴직 같은 번호 순서). 인쇄 · PDF 저장 버튼은 발급 저장이 끝나면 나타납니다. 주민등록번호는 <b>앞 7자리만</b> 저장되므로, 뒷자리 표시로 다시 출력할 때는 다시 입력하세요. 퇴사한 직원이 목록에 없으면 성명을 직접 입력하세요.</p>
+          <p class="se-note">발급한 뒤에도 <b>증명서 발급 부서 직원</b>이면 누구나 내용을 고쳐 다시 저장할 수 있습니다(발급번호 그대로, 발급일의 연도를 바꾸면 새 번호). 발급 저장을 누르면 번호가 붙고 발급대장에 남습니다(재직 · 퇴직 같은 번호 순서). 인쇄 · PDF 저장 버튼은 발급 저장이 끝나면 나타납니다. 주민등록번호는 <b>앞 7자리만</b> 저장되므로, 뒷자리 표시로 다시 출력할 때는 다시 입력하세요. 퇴사한 직원이 목록에 없으면 성명을 직접 입력하세요.</p>
         </form>
         <div class="ci-prev"><div class="paper cp" data-cpaper></div></div>
       </div>`;
@@ -10180,7 +10196,7 @@ function openCertIssue(pre = {}) {
     const autoPeriod = () => { if (periodAuto) period0().value = certPeriod(form.elements.joined.value, form.elements.kind.value === '퇴직' ? form.elements.left.value : ''); };
     const read = () => {
       const g = n => form.elements[n].value.trim();
-      Object.assign(v, { kind: g('kind'), name: g('name'), rrn: wkDigits(g('rrn')), ssn: g('ssn'), addr: g('addr'), joined: g('joined'), left: g('kind') === '퇴직' ? g('left') : '', use: g('use'), date: g('date') || ymd(today),
+      Object.assign(v, { kind: g('kind'), name: g('name'), rrn: wkDigits(g('rrn')), ssn: g('ssn'), addr: g('addr'), joined: g('joined'), left: g('kind') === '퇴직' ? g('left') : '', use: g('use'), chk: g('chk'), say: g('say'), date: g('date') || ymd(today),
         rows: [0, 1].map(i => [0, 1, 2, 3].map(j => pane.querySelector(`[data-cr="${i}-${j}"]`).value.trim())) });
     };
     const head = () => `${certTitle(v)} ${saved ? certNo(saved) : '작성'}`;
@@ -10239,20 +10255,26 @@ function openCertIssue(pre = {}) {
       if (out && v.left > v.date) return err('퇴사일자가 발급일보다 늦습니다. 퇴직 예정이면 퇴직예정증명서로 신청해 주세요.');
       err('');
       if (!dirty && saved) return true;
-      if (saved && !canEditCert(saved)) return err('다른 직원이 발급한 증명서는 그 직원만 고칠 수 있습니다. 새로 작성해 주세요.');
+      if (saved && !canEditCert(saved)) return err('증명서 발급 부서 직원만 고칠 수 있습니다.');
+      if (saved && !failed) {   // 열어 둔 사이 다른 직원이 고치거나 지웠으면 덮어쓰지 않는다
+        const cur = certStore.list.find(x => x.cid === saved.cid);
+        if (!cur) return err('이 발급 기록이 삭제되어 저장할 수 없습니다.');
+        if (cur.at !== saved.at) return err(`그 사이 ${cur.edited || '다른 직원'}이(가) 이 증명서를 고쳤습니다. 이 탭을 닫고 발급대장에서 다시 열어 고쳐 주세요.`);
+      }
       const year = +v.date.slice(0, 4);
       const keepNo = saved && saved.year === year;
-      const r = { ...(saved || {}), kind: v.kind, name: v.name, emp: v.emp, rrn: v.rrn.slice(0, 7), ssn: v.ssn, addr: v.addr, joined: v.joined, left: out ? v.left : '', use: v.use, date: v.date, rows: v.rows.filter(x => x.some(Boolean)), req: v.req ?? null,
+      const r = { ...(saved || {}), kind: v.kind, name: v.name, emp: v.emp, rrn: v.rrn.slice(0, 7), ssn: v.ssn, addr: v.addr, joined: v.joined, left: out ? v.left : '', use: v.use, chk: v.chk, say: v.say, date: v.date, rows: v.rows.filter(x => x.some(Boolean)), req: v.req ?? null,
         year, seq: keepNo ? saved.seq : certStore.nextSeq(year), by: saved?.by || `${ME.name} ${ME.rank}` };
       if (saved) r.edited = `${ME.name} ${ME.rank}`;
       // 신청에서 작성했으면 신청에 발급 번호를 남기고, 대상자 모두 발급되면 '발급완료'
       if (pre.req) { const rq = freshOf(CERTS, pre.req); pre.req = rq; rq.issued = { ...(rq.issued || {}), [v.name]: certNo(r) };
         const flds = ['issued']; if (rq.targets.every(t => rq.issued[t])) { rq.status = '발급완료'; rq.done = ymd(today); flds.push('status', 'done'); }
         shared.save('certreq', rq, flds); }
-      saved = r; dirty = false; pane.certCid = r.cid;
-      certStore.put(r).catch(() => toast('발급대장에 저장하지 못했습니다. 연결 상태를 확인하고 다시 저장하세요.'));
+      saved = r; dirty = false; failed = false;
+      certStore.put(r).catch(() => { failed = true; dirty = true; draw(); toast('발급대장에 저장하지 못했습니다. 연결 상태를 확인하고 다시 저장하세요.'); });
+      pane.certCid = r.cid;
       const t = tabs.find(x => x.id === tabId); if (t) { t.title = head(); renderTabs(); }
-      draw(); toast(`${certTitle(r)}를 ${certNo(r)}로 발급했습니다.`);
+      draw(); toast(r.edited ? `${certTitle(r)} ${certNo(r)}의 내용을 고쳤습니다.` : `${certTitle(r)}를 ${certNo(r)}로 발급했습니다.`);
       return true;
     };
     $('[data-csave]').onclick = save;
@@ -10292,7 +10314,7 @@ Object.assign(RENDERERS, {
       $('[data-clist]').innerHTML = rows.length ? rows.map(r => { const p = wkWho(r.name), row0 = r.rows?.[0] || [];
         return `<tr><td class="num"><b>${esc(certNo(r))}</b></td><td><span class="pill ${certKind(r) === '퇴직' ? '' : 'done'}">${certKind(r)}</span></td><td class="num">${esc(r.date)}</td><td><b>${esc(r.name)}</b></td><td>${esc([row0[0] || p.dept, row0[1] || p.rank].filter(Boolean).join(' · '))}</td>
           <td class="num">${esc(certPeriod(r.joined, r.left))}</td><td>${esc(r.use)}</td><td>${esc(r.by || '-')}${r.edited ? ` <small class="crumb">(수정 ${esc(r.edited)})</small>` : ''}</td>
-          <td class="c"><button class="btn xs" type="button" data-copen="${esc(r.cid)}">보기 · 출력</button>${canEditCert(r) ? ` <button class="btn xs" type="button" data-cdel="${esc(r.cid)}">삭제</button>` : ''}</td></tr>`; }).join('')
+          <td class="c"><button class="btn xs" type="button" data-copen="${esc(r.cid)}">수정 · 출력</button>${canDelCert(r) ? ` <button class="btn xs" type="button" data-cdel="${esc(r.cid)}">삭제</button>` : ''}</td></tr>`; }).join('')
         : `<tr><td colspan="9" class="empty">${certStore.list.length ? '조건에 맞는 발급 기록이 없습니다.' : '아직 발급한 증명서가 없습니다. [재직증명서 작성] · [퇴직증명서 작성]으로 시작하세요.'}</td></tr>`;
       $('[data-csum]').textContent = `${rows.length}건`;
       return true;
