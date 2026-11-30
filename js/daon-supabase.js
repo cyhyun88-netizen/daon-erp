@@ -234,6 +234,13 @@
   const user = {
     async me() { await ready; return { id: session.user.id, name: profile.name, isOwner: !!profile.is_admin, emp: profile.emp_no }; },
     async id() { await ready; return session.user.id; },
+    /* 관리자 계정 id 목록: 관리자가 입력한 현장 기록을 모든 직원이 볼 수 있게 (profiles 는 관리자만 바꿀 수 있어 믿을 수 있다) */
+    async admins() {
+      await ready;
+      const { data, error } = await sb.from('profiles').select('id').eq('is_admin', true);
+      if (error) throw dbErr(error);
+      return (data || []).map(p => p.id);
+    },
     async can() { await ready; return true; },   // 로그인한 재직 직원은 쓰기 가능 (어디에 쓰는지는 DB 규칙이 막는다)
     async profiles(ids) {
       await ready;

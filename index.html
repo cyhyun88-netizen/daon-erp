@@ -6112,7 +6112,7 @@ const siteChanged = () => {
 
 const siteStore = {
   mode: 'local',          // local(이 브라우저) · wait(연결 중) · late(연결 안 됨) · shared(공용) · ro(보기 전용)
-  remote: null, me: null, user: null, admin: false, names: {}, managers: {}, requests: {}, entries: {}, days: {}, subs: {}, queue: {},
+  remote: null, me: null, user: null, admin: false, admins: [], names: {}, managers: {}, requests: {}, entries: {}, days: {}, subs: {}, queue: {},
   local(key) { try { return JSON.parse(localStorage.getItem(key)) || {}; } catch (e) { return {}; } },
   shared() { return this.mode === 'shared' || this.mode === 'ro'; },
   /* 담당자 지정 값: 계정 id, 또는 회사 직원 명단에서 고른 'emp:사번'. 직원은 자기 계정으로 처음 열 때 requests/<내 id>.emp 에 사번을 남겨 계정과 연결된다 */
@@ -6121,16 +6121,22 @@ const siteStore = {
   demoEmp: null,
   empIds(key) { const e = key.slice(4); return Object.entries(this.requests).filter(([, r]) => r && r.emp === e).map(([id]) => id).concat(this.me && (this.myEmp === e || this.demoEmp === e) ? [this.me] : []); },
   mgrs(no) { return [...new Set(this.mgrKeys(no).flatMap(k => k.startsWith('emp:') ? this.empIds(k) : [k]))]; },
-  /* 화면에 보여 줄 기록의 주인: 담당자들 + 관리자 본인(시연 전환으로 입력한 기록을 원래 사용자로 돌아와도 본다) */
+  /* 화면에 보여 줄 기록의 주인: 담당자들 + 현장 배치 직원 + 관리자 계정들 (관리자가 입력한 기록도 모든 직원이 본다) */
   /* 현장 배치 직원(현장 직원 목록 · 직원 명단의 소속 현장)과 연결된 계정: 담당자가 아니어도 그 현장 기록을 쓰고 지운다 */
   siteEmps(no) { return [...new Set([...(SITE_STAFF[no]?.staff || []).map(([nm]) => STAFF.find(s => s.name === nm)?.empNo), ...STAFF.filter(s => s.siteNo === no).map(s => s.empNo)].filter(Boolean))]; },
   crew(no) { return [...new Set(this.siteEmps(no).flatMap(e => this.empIds(`emp:${e}`)))]; },
-  readers(no) { return [...new Set([...this.mgrs(no), ...this.crew(no), ...(this.admin && this.me ? [this.me] : [])])]; },
+  adminIds() { return [...this.admins, ...(this.admin && this.me ? [this.me] : [])]; },
+  readers(no) { return [...new Set([...this.mgrs(no), ...this.crew(no), ...this.adminIds()])]; },
+  /* 관리자 계정 목록 읽기 (실패하면 잠시 뒤 다시) */
+  async loadAdmins(left = 5) {
+    if (!this.user || typeof this.user.admins !== 'function') return;
+    try { this.admins = await this.user.admins(); this.syncSubs(); this.refresh(); }
+    catch (e) { if (left > 0) setTimeout(() => this.loadAdmins(left - 1), 5000); }
+  },
   allMgrs() {
     const nos = new Set([...Object.keys(this.managers), ...PROJECTS.map(p => p[1])]);
     const ids = [...nos].flatMap(no => [...this.mgrs(no), ...this.crew(no)]);
-    if (this.admin && this.me) ids.push(this.me);
-    return [...new Set(ids)];
+    return [...new Set([...ids, ...this.adminIds()])];
   },
   /* 프로젝트(개요): 담당자들이 저장한 것 중 가장 최근 값, 없으면 기본값 */
   get(no) {
@@ -6282,6 +6288,7 @@ const siteStore = {
       auth.start(db, this.me);
       ro = (await user.can('data.write').catch(() => null)) === false;
     }
+    this.loadAdmins();   // 기다리지 않는다 (로그인을 늦추지 않게)
     const late = setTimeout(() => { if (this.mode === 'wait') { this.mode = 'late'; siteChanged(); } }, 10000);
     db.doc('config/managers').onSnapshot(s => {
       this.managers = s.exists ? s.data() : {};
@@ -6290,7 +6297,7 @@ const siteStore = {
       this.syncSubs(); this.refresh();
     }, () => { clearTimeout(late); this.mode = 'late'; siteChanged(); auth.giveUp(); });
     db.doc('config/admin').onSnapshot(s => { const e = s.exists && s.data().emps; if (Array.isArray(e) && e.length) ADMIN_EMPS = e; syncAdminUi(); renderLnb(); }, () => {});   // 관리자 사번
-    db.doc('config/projects').onSnapshot(s => applyProjects(s.exists ? s.data() : null), () => {});   // 관리자가 고친 공사현장 목록
+    db.doc('config/projects').onSnapshot(s => { applyProjects(s.exists ? s.data() : null); this.syncSubs(); }, () => {});   // 관리자가 고친 공사현장 목록 (현장이 늘면 그 현장 직원의 기록도 읽는다)
     db.doc('config/depts').onSnapshot(s => applyDepts(s.exists ? s.data() : null), () => {});   // 관리자가 고친 부서 (추가 · 이름 · 소속 본부)
     db.doc('config/approval').onSnapshot(s => setApprCfg(s.exists ? s.data() : null), () => {});   // 관리자가 정한 고정 결재선
     signStore.connect(db);   // 관리자가 등록한 직원별 결재 서명
@@ -6303,7 +6310,7 @@ const siteStore = {
     // 관리자가 추가한 직원: 다 읽기 전에는 로그인을 받지 않는다 (추가된 사번으로 로그인할 수 있게)
     let staffFirst = true; auth.waiting++;
     const staffDone = () => { if (staffFirst) { staffFirst = false; auth.waiting--; auth.paint(); } };
-    db.doc('config/staff').onSnapshot(s => { applyStaffConfig(s.exists ? s.data() : {}); staffDone(); siteChanged(); }, staffDone);
+    db.doc('config/staff').onSnapshot(s => { applyStaffConfig(s.exists ? s.data() : {}); staffDone(); this.syncSubs(); siteChanged(); }, staffDone);   // 현장 배치가 바뀌면 그 직원의 기록도 읽는다
     let linked = false;
     db.collection('requests').onSnapshot(snap => {
       this.requests = Object.fromEntries(snap.docs.map(d => [d.id, d.data()]));
