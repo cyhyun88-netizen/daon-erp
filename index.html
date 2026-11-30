@@ -9958,7 +9958,7 @@ function certEditor(done) {
     if (!Number.isInteger(copies) || copies < 1 || copies > 10) return wkErr(m, '희망출력매수는 1~10매로 입력하세요.');
     const rec = { id: Math.max(0, ...CERTS.map(c => c.id)) + 1, group: g ? '그룹' : '개별', status: '신청', date: ymd(today), req: ME.name, targets, kind, use, to: wkV(m, 'to'), ssn: wkV(m, 'ssn'), print: wkV(m, 'print') || ymd(today), copies, memo: wkV(m, 'memo') };
     CERTS.unshift(rec); shared.add('certreq', rec).catch(() => {});
-    m.close(); toast(kind === '재직증명서' ? '증명서를 신청했습니다. 승인되면 이 목록의 [발급하기]로 출력할 수 있습니다.' : '증명서를 신청했습니다. 총무(관리부) 승인 후 출력됩니다.'); done();
+    m.close(); toast('증명서를 신청했습니다. 총무(관리부) 승인 후 출력됩니다.'); done();
   };
 }
 function certDetail(c, done) {
@@ -9985,10 +9985,6 @@ function certDetail(c, done) {
     foot.insertAdjacentHTML('beforeend', `<tr><th>${esc(c.kind)}</th><td>${c.targets.map(t => { const no = c.issued?.[t];
       return `<div class="ci-reqline">${esc(wkName(t))} ${no ? `<span class="pill done">발급 ${esc(no)}</span>` : ''} <button class="btn xs ${no ? '' : 'primary'}" type="button" data-cmake="${esc(t)}">${no ? '다시 작성' : '작성'}</button></div>`; }).join('')}</td></tr>`);
     m.el.addEventListener('click', e => { const b = e.target.closest('[data-cmake]'); if (b) { m.close(); openCertIssue({ req: c, name: b.dataset.cmake, kind: CERT_MAKE[c.kind] }); } });
-  } else if (certCanIssue(c)) {   // 신청자: 승인된 재직증명서를 직접 발급 · 출력
-    m.el.querySelector('.kv tbody').insertAdjacentHTML('beforeend', `<tr><th>발급 · 출력</th><td>${c.targets.map(t =>
-      `<div class="ci-reqline">${esc(wkName(t))} <button class="btn xs primary" type="button" data-cgo="${esc(t)}">${c.issued?.[t] ? '보기 · 출력' : '발급하기'}</button></div>`).join('')}</td></tr>`);
-    m.el.addEventListener('click', e => { const b = e.target.closest('[data-cgo]'); if (b) { m.close(); certGo(c, b.dataset.cgo); } });
   }
 }
 
@@ -10005,19 +10001,6 @@ const certDeptChoices = () => [NOTICE_EDIT_DEPT, ...DEPTS.filter(d => DEPT_PAREN
 let CERT_DEPTS = null;   // null = 경영관리본부 전체
 const certDepts = () => (CERT_DEPTS || certDeptChoices()).filter(d => certDeptChoices().includes(d));
 const canCert = () => isSuper() || certDepts().includes(ME.dept);
-/* 신청자 본인 발급: 발급 부서가 아니어도, 내가 신청해 승인된 재직증명서는 그 대상자 것을 직접 발급 · 출력한다
-   (직인이 찍히는 문서라 승인받은 내용은 잠기고 바꿀 수 없다. openCertIssue의 own) */
-const certSelf = (c, t) => !!c && c.kind === '재직증명서' && c.req === ME.name && ['승인', '발급완료'].includes(c.status) && c.targets.includes(t);
-const certCanIssue = c => !!CERT_MAKE[c.kind] && ['승인', '발급완료'].includes(c.status) && (canCert() || c.targets.some(t => certSelf(c, t)));
-const certIssuedRec = (c, t) => certStore.list.find(r => certNo(r) === c.issued?.[t] && r.name === cleanName(t));
-/* 신청에서 발급(아직이면) 또는 보기 · 출력(발급했으면) */
-function certGo(c0, t) {
-  const c = freshOf(CERTS, c0);
-  if (!c.issued?.[t]) { openCertIssue({ req: c, name: t, kind: CERT_MAKE[c.kind] }); return; }
-  const r = certIssuedRec(c, t);
-  if (!r) { toast('발급 기록을 찾지 못했습니다. 잠시 후 다시 누르거나 증명서 발급 부서에 문의하세요.'); return; }
-  openCertIssue(canCert() ? { r } : { r, req: c, name: t });
-}
 const certDeptLabel = () => { const ds = certDepts(); return ds.length === certDeptChoices().length ? `${NOTICE_EDIT_DEPT} 전체` : ds.map(d => d === NOTICE_EDIT_DEPT ? `${d}(본부 직속)` : d).join(' · ') || '없음 (관리자만)'; };
 const applyCertDepts = ds => { CERT_DEPTS = Array.isArray(ds) ? ds : null; renderLnb(); certChanged(); };
 async function saveCertDepts(ds) {
@@ -10154,12 +10137,8 @@ function certPaper(v) {
 }
 /* 작성 화면 (새 탭): 왼쪽 입력 · 오른쪽 실제 용지. pre: { r: 발급한 증명서 } 또는 { kind, req: 증명서신청, name } */
 function openCertIssue(pre = {}) {
-  const r0 = pre.r, own = !canCert();   // own: 발급 부서가 아닌 신청자가 승인된 자기 신청을 발급
-  if (own) {
-    const c = pre.req && freshOf(CERTS, pre.req), t = pre.name;
-    if (!certSelf(c, t) || (r0 ? certIssuedRec(c, t) !== r0 : c.issued?.[t])) { toast(`재직 · 퇴직증명서는 증명서 발급 부서(${certDeptLabel()}) 직원이나, 승인된 재직증명서의 신청자만 발급할 수 있습니다.`); return; }
-    if (!r0 && !STAFF.some(x => x.name === t)) { toast('재직 중인 직원이 아니어서 재직증명서를 발급할 수 없습니다. 증명서 발급 부서에 문의하세요.'); return; }
-  }
+  if (!canCert()) { toast(`재직 · 퇴직증명서는 증명서 발급 부서(${certDeptLabel()}) 직원만 작성할 수 있습니다.`); return; }
+  const r0 = pre.r;
   const tabId = r0 ? `certissue.c${r0.cid}` : `certissue.n${Date.now().toString(36)}`;
   const open = r0 && tabs.find(t => t.id === tabId || t.pane.certCid === r0.cid);
   if (open) { activate(open.id); return; }
@@ -10221,7 +10200,7 @@ function openCertIssue(pre = {}) {
     // 직원을 고르면 소속 · 직위 · 지난번 발급 내용(주소 · 주민번호 앞자리 · 입사일자 · 퇴사일자 · 담당업무)을 채운다
     const pick = name => {
       const p = personAll(name) || wkWho(name); if (!name || !p) return;
-      const last = own && p.name !== ME.name ? null : certStore.last(p.empNo, p.name);   // 신청자 발급: 다른 직원의 주민번호 · 주소는 불러오지 않는다
+      const last = certStore.last(p.empNo, p.name);
       fill('name', cleanName(p.name)); v.emp = p.empNo || '';
       // 입사일 · 퇴사일은 직원 정보(관리자 › 직원 관리)를 먼저, 없으면 지난 발급 내용
       fill('rrn', last ? rrnFmt(last.rrn) : ''); fill('addr', last?.addr || ''); fill('joined', p.join || last?.joined || '');
@@ -10260,11 +10239,6 @@ function openCertIssue(pre = {}) {
       if (out && v.left > v.date) return err('퇴사일자가 발급일보다 늦습니다. 퇴직 예정이면 퇴직예정증명서로 신청해 주세요.');
       err('');
       if (!dirty && saved) return true;
-      if (own) {   // 화면을 열어 둔 사이 신청이 바뀌었거나 다른 사람이 먼저 발급했는지 다시 확인
-        const c = freshOf(CERTS, pre.req);
-        if (!certSelf(c, pre.name)) return err('승인된 신청이 아니어서 발급할 수 없습니다.');
-        if (!saved && c.issued?.[pre.name]) return err(`이미 ${c.issued[pre.name]}로 발급되었습니다. 증명서신청 목록에서 [보기 · 출력]을 누르세요.`);
-      }
       if (saved && !canEditCert(saved)) return err('다른 직원이 발급한 증명서는 그 직원만 고칠 수 있습니다. 새로 작성해 주세요.');
       const year = +v.date.slice(0, 4);
       const keepNo = saved && saved.year === year;
@@ -10272,7 +10246,7 @@ function openCertIssue(pre = {}) {
         year, seq: keepNo ? saved.seq : certStore.nextSeq(year), by: saved?.by || `${ME.name} ${ME.rank}` };
       if (saved) r.edited = `${ME.name} ${ME.rank}`;
       // 신청에서 작성했으면 신청에 발급 번호를 남기고, 대상자 모두 발급되면 '발급완료'
-      if (pre.req) { const rq = freshOf(CERTS, pre.req); pre.req = rq; rq.issued = { ...(rq.issued || {}), [cleanName(pre.name) === v.name ? pre.name : v.name]: certNo(r) };   // 동명이인은 신청의 대상자 이름 그대로
+      if (pre.req) { const rq = freshOf(CERTS, pre.req); pre.req = rq; rq.issued = { ...(rq.issued || {}), [v.name]: certNo(r) };
         const flds = ['issued']; if (rq.targets.every(t => rq.issued[t])) { rq.status = '발급완료'; rq.done = ymd(today); flds.push('status', 'done'); }
         shared.save('certreq', rq, flds); }
       saved = r; dirty = false; pane.certCid = r.cid;
@@ -10286,12 +10260,6 @@ function openCertIssue(pre = {}) {
     $('[data-cpdf]').onclick = () => { if (saved && !dirty) printPdf(paper, true); };
     read(); draw();
     if (!r0 && pre.name) pick(pre.name);
-    if (own) {   // 승인받은 내용 · 직원 정보에 있는 내용은 잠근다. 주민번호 · 주소 · 담당업무만 입력 (남이 발급한 것은 보기 · 출력만)
-      const view = r0 && !canEditCert(r0), free = ['rrn', 'addr', ...(personAll(pre.name)?.join ? [] : ['joined'])];
-      form.querySelectorAll('input, select').forEach(i => { i.disabled = view || !(free.includes(i.name) || i.dataset.cr === '0-3'); });
-      $('[data-csave]').hidden = !!view;
-      form.insertAdjacentHTML('afterbegin', `<p class="se-note" style="margin-top:0">${view ? '이미 발급된 증명서입니다. 인쇄 · PDF 저장만 할 수 있습니다.' : '승인받은 내용은 바꿀 수 없습니다. <b>주민등록번호 · 주소</b>를 입력한 뒤 <b>발급 저장</b>을 누르세요. 다른 내용이 틀리면 증명서 발급 부서에 문의하세요.'}</p>`);
-    }
     read(); draw();
     certViews.add(() => { if (!pane.isConnected) return false; if (!dirty || !saved) draw(); return true; });
   });
@@ -10336,7 +10304,7 @@ Object.assign(RENDERERS, {
       const del = e.target.closest('[data-cdel]'); if (del) { const r = certStore.list.find(x => x.cid === del.dataset.cdel); if (!r) return;
         confirmBox('발급 기록 삭제', `<b>${esc(certNo(r))}</b> ${esc(r.name)} ${certTitle(r)} 발급 기록을 지웁니다. 이미 출력한 종이는 그대로이며, 번호는 다시 쓰지 않는 것이 좋습니다.`, '삭제', () => {
           certStore.remove(r).catch(() => toast('삭제하지 못했습니다.'));
-          CERTS.forEach(c => { const ik = Object.keys(c.issued || {}).find(k => cleanName(k) === r.name && c.issued[k] === certNo(r)); if (ik) { const is = { ...c.issued }; delete is[ik]; c.issued = is; const f = ['issued']; if (c.status === '발급완료') { c.status = c.ok ? '승인' : '신청'; f.push('status'); } shared.save('certreq', c, f); } });
+          CERTS.forEach(c => { if (c.issued?.[r.name] === certNo(r)) { const is = { ...c.issued }; delete is[r.name]; c.issued = is; const f = ['issued']; if (c.status === '발급완료') { c.status = c.ok ? '승인' : '신청'; f.push('status'); } shared.save('certreq', c, f); } });
           tabs.filter(t => t.id === `certissue.c${r.cid}` || t.pane.certCid === r.cid).forEach(t => closeTab(t.id)); toast('발급 기록을 지웠습니다.'); }); }
     });
     pane.addEventListener('change', e => { if (e.target.matches('[data-ck]')) draw(); });
@@ -10833,23 +10801,21 @@ Object.assign(RENDERERS, {
     pane.innerHTML = head(menu, item) + `
       <div class="wk-acts"><select class="field sm" data-div aria-label="조회 구분"><option value="">-전체-</option><option value="req">내신청내역</option><option value="mine">내명의내역</option></select>
         <span class="crumb">${isGA() ? '총무(관리부): 모든 신청을 보고 승인·반려합니다.' : '내가 신청했거나 내 명의로 신청된 건만 보입니다.'}</span><span class="spacer"></span><button class="btn sm primary" type="button" data-new>등록</button></div>
-      <div class="table-wrap"><table class="grid"><thead><tr><th class="c">구분</th><th class="c">승인여부</th><th>신청일자</th><th>신청자</th><th>종류</th><th>용도</th><th>제출처</th><th>승인일자</th><th class="c">발급</th></tr></thead><tbody></tbody></table></div><div data-pg></div>`;
+      <div class="table-wrap"><table class="grid"><thead><tr><th class="c">구분</th><th class="c">승인여부</th><th>신청일자</th><th>신청자</th><th>종류</th><th>용도</th><th>제출처</th><th>승인일자</th></tr></thead><tbody></tbody></table></div><div data-pg></div>`;
     const tb = pane.querySelector('tbody'), div = pane.querySelector('[data-div]');
     const draw = () => {
       const all = CERTS.filter(c => (isGA() || certMine(c)) && (!div.value || (div.value === 'req' ? c.req === ME.name : c.targets.includes(ME.name))));
       const per = 15, pages = Math.max(1, Math.ceil(all.length / per)); page = Math.min(page, pages);
       const rows = all.slice((page - 1) * per, page * per);
       tb.innerHTML = rows.length ? rows.map(c => `<tr data-id="${c.id}"><td class="c">${c.group}</td><td class="c">${wkPill(c.status)}</td><td class="num">${c.date}</td><td>${esc(wkName(c.req))}${c.group === '그룹' ? ` <span class="crumb">(대상 ${c.targets.length}명)</span>` : ''}</td>
-          <td>${esc(c.kind)}</td><td>${esc(c.use)}</td><td>${esc(c.to || '-')}</td><td class="num">${['승인', '발급완료'].includes(c.status) ? c.ok || c.done || '-' : '-'}</td>
-          <td class="c">${certCanIssue(c) ? `<button class="btn xs ${c.targets.every(t => c.issued?.[t]) ? '' : 'primary'}" type="button" data-cgo>${c.targets.every(t => c.issued?.[t]) ? '보기 · 출력' : '발급하기'}</button>` : '-'}</td></tr>`).join('')
-        : '<tr><td colspan="9" class="empty">신청 내역이 없습니다.</td></tr>';
+          <td>${esc(c.kind)}</td><td>${esc(c.use)}</td><td>${esc(c.to || '-')}</td><td class="num">${['승인', '발급완료'].includes(c.status) ? c.ok || c.done || '-' : '-'}</td></tr>`).join('')
+        : '<tr><td colspan="8" class="empty">신청 내역이 없습니다.</td></tr>';
       pane.querySelector('[data-pg]').innerHTML = wkPager(all.length, per, page);
     };
     div.onchange = () => { page = 1; draw(); };
     pane.querySelector('[data-pg]').addEventListener('click', e => { const b = e.target.closest('[data-pg]'); if (b && !b.disabled) { page = +b.dataset.pg; draw(); } });
     pane.querySelector('[data-new]').onclick = () => certEditor(draw);
-    tb.addEventListener('click', e => { const tr = e.target.closest('tr[data-id]'); if (!tr) return; const c = CERTS.find(x => x.id === +tr.dataset.id);
-      if (e.target.closest('[data-cgo]') && c.targets.length === 1) certGo(c, c.targets[0]); else certDetail(c, draw); });   // 여러 명이면 상세에서 대상자를 고른다
+    tb.addEventListener('click', e => { const tr = e.target.closest('tr[data-id]'); if (tr) certDetail(CERTS.find(c => c.id === +tr.dataset.id), draw); });
     pane.wkDraw = draw; wkViews.add(pane);
     draw();
   },
@@ -11702,7 +11668,6 @@ function notiList() {
     if (n(CAR_REQS, '신청')) add(Date.now(), 'work', `승인할 차량신청 <b>${n(CAR_REQS, '신청')}건</b>`, () => openTab('work.car'), true);
   }
   if (canCert()) { const n = CERTS.filter(c => CERT_MAKE[c.kind] && c.status === '승인' && c.targets.some(t => !c.issued?.[t])).length; if (n) add(Date.now(), 'work', `발급할 재직 · 퇴직증명서 <b>${n}건</b>`, () => openTab('work.certissue'), true); }
-  else { const n = CERTS.filter(c => c.targets.some(t => certSelf(c, t) && !c.issued?.[t])).length; if (n) add(Date.now(), 'work', `승인되어 발급할 수 있는 재직증명서 <b>${n}건</b>`, () => openTab('work.cert'), true); }
   // 내가 올린 결재 문서의 결과
   APPR_DOCS.filter(d => d.no && d.line?.[0]?.name === ME.name && ['완료', '반려'].includes(d.status)).forEach(d => { const h = (d.history || []).at(-1);
     add(h?.at || d.date, 'appr', `<b>${esc(d.title)}</b> 문서가 ${d.status === '완료' ? '최종 결재되었습니다' : '반려되었습니다'}.`, () => openDocView(d)); });
