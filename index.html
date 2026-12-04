@@ -2614,12 +2614,12 @@ const canPayAdmin = () => isPayAdmin() && (!siteStore.remote || siteStore.admin)
 const payChanged = () => payViews.forEach(p => { if (!p.isConnected) { payViews.delete(p); return; } if (payUnlocked() && p.payRefresh) p.payRefresh(); });
 const payCur = list => { const t = ymd(today); return list.find(c => c.from <= t && t <= c.to) || [...list].sort((a, b) => (b.from > a.from ? 1 : -1))[0] || null; };
 /* 급여조회·연봉계약서 이중 확인: 본인 화면이라도 열 때 급여 비밀번호를 한 번 더 확인한다
-   확인 후 10분간 유지 → 시간이 지나거나 [지금 잠그기]를 누르면 열린 화면도 다시 잠긴다. 5회 틀리면 10분간 입력 불가
+   확인하면 [지금 잠그기] · 로그아웃 · 새로고침 전까지 유지 (시간으로 잠그지 않는다). 5회 틀리면 10분간 입력 불가
    (예시 비밀번호. 실제 서버에서는 해시로 확인하고, 급여 데이터 자체도 본인 행만 읽히게 막는다: db/schema.sql) */
-const PAY_UNLOCK_MS = 10 * 60 * 1000, PAY_MAX_FAIL = 5;
+const PAY_FAIL_LOCK_MS = 10 * 60 * 1000, PAY_MAX_FAIL = 5;   // 5회 틀리면 10분간 입력 불가
 let payPin = '1234', payPinChanged = '2026-03-02';   // 예시: 처음 받은 임시 비밀번호. null이면 아직 설정 전
 let payUnlockedAt = 0, payFails = 0, payLockUntil = 0;
-const payUnlocked = () => Date.now() - payUnlockedAt < PAY_UNLOCK_MS;
+const payUnlocked = () => payUnlockedAt > 0;
 const payViews = new Set();
 const payRelock = () => { payUnlockedAt = 0; payViews.forEach(p => (p.isConnected ? p.payRender() : payViews.delete(p))); };
 /* 급여 비밀번호 규칙: 숫자 4~6자리 (같은 숫자 반복·연속 숫자·지금과 같은 번호도 허용) */
@@ -2631,10 +2631,9 @@ function payGate(pane, menu, item, render) {
   if (payUnlocked()) {
     render();
     const sh = pane.querySelector('.screen-head');
-    (sh || pane).insertAdjacentHTML(sh ? 'afterend' : 'afterbegin', `<div class="pay-ok" role="status">${icon('lock')}<span>본인 확인됨 · <b data-payleft></b> 뒤 자동으로 잠깁니다</span><button class="btn xs" type="button" data-pinset>비밀번호 변경</button><button class="btn xs" type="button" data-paylock>지금 잠그기</button></div>`);
+    (sh || pane).insertAdjacentHTML(sh ? 'afterend' : 'afterbegin', `<div class="pay-ok" role="status">${icon('lock')}<span>본인 확인됨 · [지금 잠그기]를 누르거나 로그아웃하면 다시 잠깁니다</span><button class="btn xs" type="button" data-pinset>비밀번호 변경</button><button class="btn xs" type="button" data-paylock>지금 잠그기</button></div>`);
     pane.querySelector('[data-paylock]').onclick = () => { payRelock(); toast('급여 정보를 잠갔습니다.'); };
     pane.querySelector('[data-pinset]').onclick = () => openPinSettings('change');
-    payTick();
     return;
   }
   if (!payPin) {   // 아직 비밀번호가 없으면 설정부터
@@ -2651,7 +2650,7 @@ function payGate(pane, menu, item, render) {
       <p class="pg-msg" data-pgmsg role="alert"></p>
       <button class="btn primary" type="submit">확인</button>
       <div class="pg-links"><button type="button" class="linkish" data-pinset="change">비밀번호 변경</button><span aria-hidden="true">·</span><span>비밀번호를 잊으면 관리부(급여 담당)에 초기화를 요청하세요</span></div>
-      <p class="crumb">${payPin === '1234' ? '처음 비밀번호 1234 (확인 후 바꾸세요) · ' : ''}${PAY_MAX_FAIL}회 틀리면 10분간 잠깁니다 · 확인하면 10분 동안 다시 묻지 않습니다</p></form></div>`;
+      <p class="crumb">${payPin === '1234' ? '처음 비밀번호 1234 (확인 후 바꾸세요) · ' : ''}${PAY_MAX_FAIL}회 틀리면 10분간 잠깁니다 · 확인하면 잠그기 전까지 다시 묻지 않습니다</p></form></div>`;
   const pin = pane.querySelector(`#${pane.id}-pin`), msg = pane.querySelector('[data-pgmsg]');
   setTimeout(() => pin.focus());
   pane.querySelectorAll('[data-pinset]').forEach(b => b.onclick = () => openPinSettings(b.dataset.pinset));
@@ -2660,7 +2659,7 @@ function payGate(pane, menu, item, render) {
     if (Date.now() < payLockUntil) { msg.textContent = `여러 번 틀려 잠겼습니다. ${Math.ceil((payLockUntil - Date.now()) / 60000)}분 뒤 다시 시도하세요. 비밀번호를 잊었으면 관리부에 초기화를 요청하세요.`; return; }
     if (pin.value !== payPin) {
       payFails++;
-      if (payFails >= PAY_MAX_FAIL) { payLockUntil = Date.now() + PAY_UNLOCK_MS; payFails = 0; msg.textContent = `${PAY_MAX_FAIL}회 틀려 10분간 입력할 수 없습니다.`; }
+      if (payFails >= PAY_MAX_FAIL) { payLockUntil = Date.now() + PAY_FAIL_LOCK_MS; payFails = 0; msg.textContent = `${PAY_MAX_FAIL}회 틀려 10분간 입력할 수 없습니다.`; }
       else msg.textContent = `비밀번호가 맞지 않습니다. (${payFails}/${PAY_MAX_FAIL})`;
       pin.value = ''; pin.focus(); return;
     }
@@ -2706,7 +2705,7 @@ function openPinSettings() {
           if (Date.now() < payLockUntil) { msg.textContent = '입력이 잠겨 있습니다. 10분 뒤 다시 시도하세요.'; return; }
           if ($('#pc-cur').value !== payPin) {
             payFails++;
-            if (payFails >= PAY_MAX_FAIL) { payLockUntil = Date.now() + PAY_UNLOCK_MS; payFails = 0; draw(); toast(`${PAY_MAX_FAIL}회 틀려 10분간 잠겼습니다.`); return; }
+            if (payFails >= PAY_MAX_FAIL) { payLockUntil = Date.now() + PAY_FAIL_LOCK_MS; payFails = 0; draw(); toast(`${PAY_MAX_FAIL}회 틀려 10분간 잠겼습니다.`); return; }
             msg.textContent = `지금 비밀번호가 맞지 않습니다. (${payFails}/${PAY_MAX_FAIL})`; $('#pc-cur').value = ''; $('#pc-cur').focus(); return;
           }
         }
@@ -2795,17 +2794,6 @@ Object.assign(RENDERERS, {
     draw();
   },
 });
-/* 남은 시간 표시 · 시간이 지나면 열린 화면을 다시 잠근다 */
-let payTimer = null;
-function payTick() {
-  clearInterval(payTimer);
-  const step = () => {
-    const left = PAY_UNLOCK_MS - (Date.now() - payUnlockedAt);
-    if (left <= 0) { clearInterval(payTimer); payViews.forEach(p => p.isConnected ? p.payRender() : payViews.delete(p)); return; }
-    document.querySelectorAll('[data-payleft]').forEach(el => { el.textContent = `${Math.floor(left / 60000)}분 ${String(Math.floor(left / 1000) % 60).padStart(2, '0')}초`; });
-  };
-  step(); payTimer = setInterval(step, 1000);
-}
 function contractPaper(c, P = ME, signed = c.signed) {
   const monthly = Math.round(c.amount / 12);
   return `<h1 class="p-title">연 봉 계 약 서</h1>
