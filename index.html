@@ -4837,7 +4837,7 @@ RENDERERS.doceditor = function (pane, menu, { f, tabId, src, edit }) {
       <p class="g-addr">주소 : 경기도 의정부시 서부로720번길 16 (가능동) 6층 601호 / 전화 : 031) 879-9998 / 팩스 : 031) 879-9995</p>
       <table class="g-meta"><tbody>
         <tr><th>문서번호</th><td class="colon">:</td><td class="auto" data-docno>상신 시 자동 부여</td></tr>
-        <tr><th>발송일자</th><td class="colon">:</td><td class="auto" data-senddate>상신 시 자동 기재</td></tr>
+        <tr><th>발송일자</th><td class="colon">:</td><td class="auto" data-senddate>시행일과 같은 날짜로 기재</td></tr>
         <tr><th>수 신</th><td class="colon">:</td><td contenteditable="true" data-edit data-single spellcheck="false" data-ph="받는 곳 (예: ○○건설㈜ 대표이사)"></td></tr>
         <tr><th>참 조</th><td class="colon">:</td><td contenteditable="true" data-edit data-single spellcheck="false" data-ph="참조 (예: 현장소장)"></td></tr>
         <tr><th>제 목</th><td class="colon">:</td><td contenteditable="true" data-edit data-single spellcheck="false" data-ph="공문 제목"></td></tr>
@@ -4847,7 +4847,7 @@ RENDERERS.doceditor = function (pane, menu, { f, tabId, src, edit }) {
       <div class="g-sign"><span class="g-ceo">㈜ 다온종합건설 &nbsp; 대표이사 &nbsp; 최 &nbsp;종 &nbsp;익</span><span class="g-seal">직인</span></div>
       <table class="g-gyul"><tbody>
         <tr><td>발신부서 : ${esc(ME.dept)}</td><td>문서담당 : ${esc(ME.name)}</td><td>공개구분 : <span data-openlabel></span></td></tr>
-        <tr><td>시행 : <span data-docno>상신 시 자동 부여</span></td><td>시행일 : <span data-senddate>&nbsp;</span></td><td>접수 : ( &nbsp; &nbsp; . &nbsp; &nbsp;. &nbsp; &nbsp;. )</td></tr>
+        <tr><td>시행 : <span data-docno>상신 시 자동 부여</span></td><td>시행일 : <input type="date" class="tf w-d gm-date" data-gmdate value="${ymd(today)}" aria-label="시행일 (원하는 날짜로 바꿀 수 있습니다)" title="시행일: 원하는 날짜로 바꿀 수 있습니다"></td><td>접수 : ( &nbsp; &nbsp; . &nbsp; &nbsp;. &nbsp; &nbsp;. )</td></tr>
       </tbody></table>`;
   const bar = top => `<div class="doc-btnbar">
       <div class="grp"><button class="btn sm" type="button" data-act="line">결재선지정</button><button class="btn sm" type="button" data-act="detail">상세정보</button><button class="btn sm" type="button" data-act="recv">수신처지정</button>${top ? '<button class="btn sm" type="button" data-act="copy">문서복사</button>' : ''}</div>
@@ -4920,6 +4920,10 @@ RENDERERS.doceditor = function (pane, menu, { f, tabId, src, edit }) {
     }
     titleInput.value = src.title;
     $p(`#${pane.id}-etc`).value = src.etc || '';
+    if (isGongmun && $p('[data-gmdate]')) {   // 시행일: 저장해 둔 날짜 (예전 문서는 용지에 적힌 시행일)
+      const v = dr?.gmDate || (String(src.paper || '').replace(/<[^>]+>/g, ' ').match(/시행일\s*:\s*(\d{4}-\d{2}-\d{2})/) || [])[1];
+      if (v) $p('[data-gmdate]').value = v;
+    }
     if (edit) {
       // 관리자 수정: 용지의 기안자 · 부서 · 기안일 · 문서번호는 원래 문서 값 (화면은 관리자로 로그인해 있어도)
       const w = src.line[0], cellAfter = (label, v) => pane.querySelectorAll('.paper th').forEach(th => { if (th.textContent.trim() === label && th.nextElementSibling) th.nextElementSibling.textContent = v; });
@@ -5402,6 +5406,7 @@ RENDERERS.doceditor = function (pane, menu, { f, tabId, src, edit }) {
   };
 
   /* 지금 작성 중인 문서를 그대로 저장 (용지는 읽기 전용 HTML로 복사) */
+  const gmDate = () => (isGongmun && /^\d{4}-\d{2}-\d{2}$/.test($p('[data-gmdate]')?.value || '') ? $p('[data-gmdate]').value : ymd(today));   // 대외공문 시행일 (발송일자도 같은 날짜)
   const snapshot = (status, keepNo) => {
     // 문서번호: 품의서 등 DOC-연도-일련번호, 대외공문 다온-연월일-일련번호 (회사 공문 번호 체계). 관리자 수정은 원래 번호(keepNo)
     const no = keepNo || status !== '진행' ? keepNo || null
@@ -5411,7 +5416,7 @@ RENDERERS.doceditor = function (pane, menu, { f, tabId, src, edit }) {
     clone.querySelectorAll('[data-edit]').forEach(el => el.removeAttribute('data-edit'));
     if (no) {
       clone.querySelectorAll('[data-docno]').forEach(el => { el.textContent = no; el.classList.remove('auto'); });
-      clone.querySelectorAll('[data-senddate]').forEach(el => { el.textContent = ymd(today); el.classList.remove('auto'); });
+      clone.querySelectorAll('[data-senddate]').forEach(el => { el.textContent = gmDate(); el.classList.remove('auto'); });
     }
     if (no) {
       const sig = clone.querySelector('[data-signbox] .sign-box.main .sig');
@@ -5463,7 +5468,7 @@ RENDERERS.doceditor = function (pane, menu, { f, tabId, src, edit }) {
       html = c.innerHTML;
     }
     return { paper: html, edits: isForm ? undefined : [...paper.querySelectorAll('[data-edit]')].map(e => e.innerHTML),
-      line: st.line.map(e => ({ ...e })), persons: tripPersons.map(p => ({ ...p })), reqItems: reqItems.map(x => ({ ...x })), linkedReq };
+      line: st.line.map(e => ({ ...e })), persons: tripPersons.map(p => ({ ...p })), reqItems: reqItems.map(x => ({ ...x })), linkedReq, gmDate: isGongmun ? gmDate() : undefined };
   };
 
   /* 첨부파일 */
